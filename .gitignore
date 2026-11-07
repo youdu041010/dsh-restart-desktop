@@ -1,0 +1,18 @@
+# 依赖与构建产物
+node_modules/
+dist/
+*.tgz
+
+# 日志与状态（运行时生成，不进仓库）
+*.log
+state.json
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地安装 / 调试残留
+*.local
+pnpm-debug.log*

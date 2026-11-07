@@ -1,0 +1,34 @@
+{
+  "name": "dsh-restart-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "向 DSH 插件页的“添加插件”菜单加入“重启 DSH 桌面端”：确认后完全关闭程序并自动重新启动。",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "lib",
+    "scripts",
+    "locale",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

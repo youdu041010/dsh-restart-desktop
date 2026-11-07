@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Restart desktop app",
+    "description": "Adds a Restart DSH desktop entry to the Plugins page add menu: after confirmation it closes the app completely and opens it again."
+  }
+}

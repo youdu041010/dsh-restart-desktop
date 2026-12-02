@@ -23,69 +23,60 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
 
     const CANDIDATES = ['/api/dsh-restart-desktop', '/dsh-restart-desktop/api'];
-    let BASE = null;
 
     const resolveBase = async () => {
-      if (BASE !== null) return BASE;
       for (const candidate of CANDIDATES) {
+        let response;
         try {
-          const response = await fetch(`${candidate}/ping`, {
-            credentials: 'same-origin',
+          response = await fetch(`${candidate}/ping`, {
+            credentials: 'same-origin', cache: 'no-store',
             signal: AbortSignal.timeout(2500),
           });
           if (response.ok) {
-            BASE = candidate;
-            return candidate;
+            const data = await response.json();
+            if (data?.ok === true && data.plugin === 'dsh-restart-desktop') return candidate;
           }
         } catch {
-          // 试下一条
+          // 网络错误或前端兜底页不是本插件的探测回执。
+        }
+        if (response?.status === 401 || response?.status === 403) {
+          throw new Error(`访问被拒绝（HTTP ${response.status}），未提交重启请求。`);
         }
       }
-      BASE = CANDIDATES[0];
-      return BASE;
+      throw new Error('未找到可确认的插件后端，未提交重启请求。');
     };
 
-    const asJson = async (response) => {
-      const text = await response.text().catch(() => '');
-      let data = null;
-      try {
-        data = text ? JSON.parse(text) : null;
-      } catch {
-        // 不是 JSON
-      }
-      if (!response.ok) {
-        const detail = data?.error || data?.message || text.slice(0, 160) || response.statusText;
-        throw new Error(`HTTP ${response.status}${detail ? '：' + detail : ''}`);
-      }
-      return data;
-    };
+    class UnconfirmedRestart extends Error {
+      constructor() { super('无法确认重启请求是否已排程。请先确认程序状态，本页不会重复提交。'); }
+    }
 
-    const jpost = async (path, body) => {
+    const requestRestart = async () => {
       const base = await resolveBase();
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
+      let response, data;
       try {
-        const response = await fetch(base + path, {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body || {}),
-          signal: controller.signal,
+        response = await fetch(`${base}/restart`, {
+          method: 'POST', credentials: 'same-origin', redirect: 'error',
+          headers: { 'content-type': 'application/json' }, body: '{}',
+          signal: AbortSignal.timeout(30000),
         });
-        return await asJson(response);
-      } catch (error) {
-        if (error?.name === 'AbortError') throw new Error('请求超时 —— 插件后端没有响应');
-        if (error instanceof TypeError) throw new Error(`找不到插件后端（${base}）`);
-        throw error;
-      } finally {
-        clearTimeout(timer);
+        data = await response.json();
+      } catch {
+        // POST 可能已送达。不切换通道重发，也不能把丢失回执当作成功。
+        throw new UnconfirmedRestart();
       }
+      // 明确的请求拒绝与 5xx 不同：启动器超时也可能已完成排程。
+      if ([400, 401, 403, 404, 405, 409, 413, 415].includes(response.status)
+        && data?.ok === false && typeof data.error === 'string' && data.error) {
+        throw new Error(`HTTP ${response.status}：${data.error.slice(0, 400)}`);
+      }
+      if (!response.ok || data?.ok !== true || !Number.isSafeInteger(data.restarterPid) || data.restarterPid <= 0
+        || !Number.isSafeInteger(data.delayMs) || data.delayMs < 1200 || data.delayMs > 15000) throw new UnconfirmedRestart();
+      return data;
     };
 
     // ---- 弹窗状态：菜单行与弹窗宿主分处两个 slot，用模块级 store 连接 ----
     const listeners = new Set();
-    let state = { open: false, busy: false, error: null, countdown: null };
-    let countdownTimer = null;
+    let state = { open: false, busy: false, uncertain: false, error: null, countdown: null };
 
     const emit = () => {
       for (const listener of listeners) listener();
@@ -103,40 +94,28 @@ window.__ModuleLoader__.load({
 
     const getState = () => state;
 
-    const stopCountdown = () => {
-      if (countdownTimer !== null) {
-        clearTimeout(countdownTimer);
-        countdownTimer = null;
-      }
-    };
-
     const closeDialog = () => {
-      stopCountdown();
-      setState({ open: false, busy: false, error: null, countdown: null });
+      if (!state.busy) setState({ open: false });
     };
 
     const openDialog = () => {
-      stopCountdown();
-      setState({ open: true, busy: false, error: null, countdown: null });
+      if (!state.open) setState({ open: true, error: state.uncertain ? state.error : null });
     };
 
     const runRestart = async () => {
-      if (state.busy) return;
-      setState({ busy: true, error: null, countdown: null });
+      if (!state.open || state.busy || state.uncertain || state.countdown !== null) return;
+      setState({ busy: true, error: null });
       try {
-        const result = await jpost('/restart', {});
-        const delayMs = Number(result?.delayMs || 2500);
+        const { delayMs } = await requestRestart();
         const until = Date.now() + delayMs;
         const tick = () => {
-          if (!state.open) return;
           const left = Math.max(0, (until - Date.now()) / 1000);
-          setState({ countdown: left });
-          if (left > 0) countdownTimer = setTimeout(tick, 100);
+          setState({ countdown: left, busy: left > 0 });
+          if (left > 0) setTimeout(tick, 100);
         };
-        setState({ countdown: delayMs / 1000 });
         tick();
       } catch (caught) {
-        setState({ busy: false, countdown: null, error: String(caught?.message ?? caught) });
+        setState({ busy: false, uncertain: caught instanceof UnconfirmedRestart, error: String(caught?.message ?? caught) });
       }
     };
 
@@ -230,7 +209,8 @@ window.__ModuleLoader__.load({
 
       if (!snapshot.open) return null;
 
-      const locked = snapshot.busy || snapshot.countdown !== null;
+      const settled = snapshot.uncertain || snapshot.countdown === 0;
+      const locked = snapshot.busy;
 
       return h('div', {
         className: 'dshrd-overlay',
@@ -243,12 +223,15 @@ window.__ModuleLoader__.load({
         'aria-modal': 'true',
         'aria-labelledby': 'dshrd-dialog-title',
       },
-        h('h2', { className: 'dshrd-dialog-title', id: 'dshrd-dialog-title' }, '是否重启 DSH 桌面端？'),
-        h('p', { className: 'dshrd-dialog-text' }, '重启会把当前程序完全关闭，然后自动重新打开。'),
+        h('h2', { className: 'dshrd-dialog-title', id: 'dshrd-dialog-title' },
+          snapshot.uncertain ? '重启结果未确认' : snapshot.countdown !== null ? '重启已排程' : '是否重启 DSH 桌面端？'),
+        h('p', { className: 'dshrd-dialog-text' }, settled
+          ? '若窗口一直没有关闭，请先确认程序状态，不要重复提交。关闭此提示不会撤销请求。'
+          : '重启会把当前程序完全关闭，然后自动重新打开。'),
         h('ul', { className: 'dshrd-dialog-list' },
           h('li', {}, '窗口会消失几秒后自动回来'),
           h('li', {}, '正在进行的对话与任务会被中断'),
-          h('li', {}, '若 30 秒内没有自动打开，请手动双击桌面图标')),
+          h('li', {}, '若程序已关闭且 30 秒后仍未打开，请手动启动')),
         snapshot.error !== null ? h('p', { className: 'dshrd-error' }, snapshot.error) : null,
         h('div', { className: 'dshrd-bar' },
           h('button', {
@@ -256,14 +239,14 @@ window.__ModuleLoader__.load({
             className: 'dshrd-btn',
             disabled: snapshot.busy,
             onClick: closeDialog,
-          }, '取消'),
+          }, settled ? '关闭提示' : '取消'),
           h('button', {
             type: 'button',
             className: 'dshrd-btn',
             'data-primary': '',
-            disabled: snapshot.busy,
+            disabled: snapshot.busy || settled,
             onClick: () => { void runRestart(); },
-          }, snapshot.countdown !== null
+          }, settled ? (snapshot.uncertain ? '结果未确认' : '已排程') : snapshot.countdown !== null
             ? h('span', { className: 'dshrd-count' }, `${snapshot.countdown.toFixed(1)} 秒后重启…`)
             : snapshot.busy ? '正在排程…' : '重启'))));
     }

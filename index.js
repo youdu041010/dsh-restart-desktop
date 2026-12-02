@@ -204,7 +204,7 @@ export function apply(ctx) {
         disposers.push(fetchHost.register({
           path: `${API}${path}`,
           methods: route.methods,
-          requestBody: route.methods.some((m) => m !== 'GET' && m !== 'HEAD') ? 'buffered' : 'none',
+          requestBody: 'buffered',
           fetch: async (request) => {
             try {
               const isPost = request.method !== 'GET' && request.method !== 'HEAD';
@@ -241,12 +241,19 @@ export function apply(ctx) {
   });
 
   // 源码模式 / 老宿主走这条
-  ctx.inject(['webServer'], (c) => {
-    if (c.webServer?.register === undefined) return;
+  ctx.inject(['webServer', 'connection'], (c) => {
+    if (!c.webServer?.register || typeof c.connection?.admit !== 'function') return;
     const dispose = c.webServer.register({
       kind: 'prefix',
       path: LEGACY,
       handler: async (req, res) => {
+        // Match the shared API's trust and principal checks before reading the body.
+        const admission = c.connection.admit(req);
+        if (admission.peer?.principal.kind !== 'owner') {
+          res.writeHead(admission.rejection ?? 403, { 'cache-control': 'no-store' });
+          res.end();
+          return;
+        }
         const url = new URL(req.url || '/', 'http://localhost');
         const path = url.pathname.startsWith(LEGACY) ? url.pathname.slice(LEGACY.length) || '/' : url.pathname;
         const method = (req.method || 'GET').toUpperCase();
